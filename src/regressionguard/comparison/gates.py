@@ -46,7 +46,7 @@ def load_gates(path: Path | str) -> GatesConfig:
     except (OSError, yaml.YAMLError) as exc:
         raise ConfigError(f"nao foi possivel ler {file_path}: {exc}") from exc
     try:
-        config = GatesConfig.model_validate(raw or {})
+        config = GatesConfig.model_validate({} if raw is None else raw)
     except ValidationError as exc:
         raise ConfigError(f"{file_path}: {exc.errors()[0]['msg']}") from exc
     for gate in config.gates:
