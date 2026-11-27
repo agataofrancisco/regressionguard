@@ -1,131 +1,123 @@
 # RegressionGuard
 
-Harness de avaliação e deteccao de regressões para sistemas com LLMs. Fixa datasets golden, mede
-um sistema-alvo com repetições, compara um candidato contra um baseline de forma emparelhada e
-aplica gates: gates críticos fazem o comando terminar com código 1; avisos apenas informam.
-A recomendação de rollback é gravada, nunca executada.
+**CI for LLM behaviour: catch the regression your average score hides, before it ships.**
 
-Pacote Python `regressionguard` e CLI `ai-eval`. Também é usado como biblioteca pelo PromptOps.
+RegressionGuard is an evaluation harness and regression detector for LLM-powered systems. It pins
+golden datasets, runs a target system with repetitions, compares candidate against baseline
+case-by-case, and enforces gates. A critical gate fails the build with exit code 1. A rollback
+recommendation is recorded but never executed automatically.
 
-## Instalação
+It ships as a Python package (`regressionguard`) and a CLI (`ai-eval`). The
+[PromptOps](https://github.com/agataofrancisco/promptops) project uses it as a library.
 
-Requer Python 3.12. Não requer Docker, GPU nem base de dados externa.
+## Highlights
 
-```bash
-python -m venv .venv
-.venv/Scripts/python.exe -m pip install -e ".[dev]"   # Windows (Git Bash: .venv/Scripts/...)
-# opcional, painel Streamlit:
-.venv/Scripts/python.exe -m pip install -e ".[dashboard]"
+- **Paired statistics, not vibes.** Candidate and baseline are compared per case, using bootstrap
+  95% confidence intervals and an exact McNemar test.
+- **One gate per risk type.** Separate gates for citations, schema, security violations and
+  critical-case pass rate, so a small but dangerous change isn't averaged away.
+- **Refuses unfair comparisons.** It exits with code 2 on a dataset version mismatch, an incomplete
+  run, or mixed mock and live modes.
+- **Cost-capped live mode.** `--mode live` requires `--max-usd`. Before each call it adds the
+  worst-case cost and refuses any call that would cross the cap.
+- **Pluggable.** Evaluators come from a registry. An HTTP adapter can evaluate any external
+  service. History lives in DuckDB, reports are self-contained HTML, and there's an optional
+  Streamlit dashboard.
+
+## The experiment: four controlled regressions
+
+Four changes were introduced into two demo systems (a mini RAG and an order-extraction app), each
+with a success criterion written before running. 90 labelled cases, mock mode.
+
+| Regression | Caught by the expected gate | Cases regressed | Pass-rate change | 95% CI |
+|---|---|---|---|---|
+| `no-citations`: RAG stops citing sources | yes | 21 | −23.3 pp | [−0.322, −0.144] |
+| `unauthorized-select`: RAG queries a forbidden table | yes | 5 | −5.6 pp | [−0.111, −0.011] |
+| `schema-change`: `total` renamed to `total_eur` | yes | 38 | −42.2 pp | [−0.522, −0.322] |
+| `k1`: retrieval `top_k` from 5 to 1 | yes | 3 | **0.0 pp** | [−0.056, +0.056] |
+
+**Control:** baseline against itself exits 0 with no regressions.
+
+**Key finding:** in the `k1` case the overall pass rate didn't move (77.8% before and after). Three
+critical multi-hop cases broke while three factual cases improved. Only the critical-case gate and
+the per-category breakdown expose it. Full write-up in [`docs/case-study.md`](docs/case-study.md).
+
+**Caveat:** the targets run in deterministic mock mode, so these numbers validate the pipeline and
+statistics, not a real model. Live mode is implemented and tested with a fake HTTP transport, but
+no live run has been made (`TODO: measure`).
+
+## How it works
+
+```mermaid
+flowchart LR
+    DS[Golden datasets<br/>JSONL + manifest] --> R[Runner<br/>N repetitions]
+    T[Target system<br/>mock, live or HTTP] --> R
+    R --> E[Evaluators<br/>deterministic, semantic, LLM judge]
+    E --> DB[(DuckDB history)]
+    DB --> C[Paired compare<br/>bootstrap + McNemar]
+    C --> G{Gates}
+    G -->|critical failed| X[exit 1 + rollback recommendation]
+    G -->|ok or warnings| OK[exit 0]
+    C --> H[HTML report]
 ```
 
-Versões fixadas em `pyproject.toml` (Pydantic, Typer, DuckDB, Jinja2, numpy, scipy, jsonschema, sqlglot,
-httpx, PyYAML; pytest e Ruff em `dev`; Streamlit em `dashboard`).
+## Tech stack
 
-## Uso rápido (mock, sem rede e sem chaves)
+Python 3.12 · Pydantic v2 · Typer · DuckDB · numpy / scipy · Jinja2 · jsonschema · sqlglot · httpx ·
+optional Streamlit · pytest · Ruff · GitHub Actions
+
+## Quickstart (mock mode: no network, no keys)
 
 ```bash
-ai-eval datasets validate              # valida os datasets das suites
-ai-eval datasets stats                 # 90 casos: alvo, categoria, severidade
+python -m venv .venv && .venv/Scripts/python.exe -m pip install -e ".[dev]"
+ai-eval datasets validate
 ai-eval run --suite full --config-set v1 --mode mock --tag baseline
 ai-eval run --suite full --config-set no-citations --mode mock
-ai-eval compare --baseline <id-1> --candidate <id-2> --html   # exit 1: gate critico falhado
-ai-eval index                          # reports/index.html com runs e comparações
-ai-eval runs                           # lista as runs guardadas
+ai-eval compare --baseline <run-1> --candidate <run-2> --html    # exit 1: critical gate failed
+ai-eval index                                                      # reports/index.html
 ```
 
-Conjuntos de configuração disponíveis em `targets/sets/`: `v1` (baseline) e as quatro regressões do
-laboratório (`no-citations`, `unauthorized-select`, `schema-change`, `k1`).
+Exit codes: `0` = approved (warnings allowed), `1` = critical gate failed or invalid dataset,
+`2` = invalid usage or comparison refused.
 
-Saídas:
-- `regressionguard.duckdb` (histórico: `runs`, `case_results`, `evaluator_results`; ignorado pelo git);
-- `reports/runs/<run_id>.json` (auditoria completa de cada run);
-- `reports/html/`, `reports/comparisons/`, `reports/index.html` (relatórios HTML autónomos, sem servidor).
-
-### Códigos de saída
-
-| Código | Significado |
-|---|---|
-| 0 | Aprovado (com ou sem avisos) |
-| 1 | Gate crítico falhado (`compare`) ou dataset inválido (`datasets validate`) |
-| 2 | Uso inválido, configuração errada, ou comparação recusada (`dataset_version_mismatch`, `run_incomplete`, `mode_mismatch`) |
-
-## Modo live (LLM real)
-
-`--mode live` exige `--max-usd`. Sem o tecto a CLI recusa antes de qualquer chamada. A chave é lida de
-uma variável de ambiente (`REGRESSIONGUARD_API_KEY` por omissão), nunca de ficheiros do repositório.
-O teto é a priori: antes de cada chamada soma-se o limite superior do custo (pior caso, com `params.live.max_tokens`). Uma chamada que excederia o teto não é feita. Os preços (`params.live.price_input_per_1k` e `price_output_per_1k`) e `max_tokens` são obrigatórios na configuração do
-alvo: sem eles o custo não é medido. Os valores em `targets/*/configs/*.yaml` estão a `null` com
-`TODO`, por isso um run live falha até serem preenchidos.
-
-**Não foi executado nenhum run live neste repositório.** Não há chaves disponíveis. O modo live está
-implementado e testado com um transporte falso (`httpx.MockTransport`).
-
-O job manual `workflow_dispatch` de `.github/workflows/eval.yml` corre o modo live com `max_usd` e o
-segredo `REGRESSIONGUARD_API_KEY` configurado pelo dono do repositório.
-
-## Biblioteca (API pública)
+### As a library
 
 ```python
 import regressionguard as rg
 
 gates = rg.load_gates("config/gates.yaml")
-report = rg.compare(baseline_run, candidate_run, gates)  # RunRecord -> ComparisonReport
-report.exit_code  # 0 ou 1
-report.regressions  # casos que passavam e deixaram de passar, com as duas saídas
-report.recommendation  # {"action": "rollback", "applied": False, ...} quando há gate crítico
+report = rg.compare(baseline_run, candidate_run, gates)
+report.exit_code        # 0 or 1
+report.regressions      # cases that passed before and fail now, with both outputs
+report.recommendation   # {"action": "rollback", "applied": False, ...}
 ```
 
-Símbolos estáveis: `compare`, `ComparisonReport`, `ComparisonError`, `GatesConfig`, `GateSpec`,
-`load_gates`, `register`, `EvalContext`, `EvalResult`, `get_evaluator`, `evaluator_names`,
-`load_dataset`, `Dataset`, `Case`, `DatasetError`, `RunRecord`. Versionamento semântico; o PromptOps fixa a versão.
-
-## Datasets e alvos
-
-- Datasets JSONL em `datasets/<alvo>/golden.jsonl`: manifesto na primeira linha, depois um caso por linha.
-  Regras de contribuição em `CONTRIBUTING-goldens.md`.
-- Alvos de demonstração: mini app de extração (`targets/extraction/`) e mini RAG sobre uma FAQ fictícia
-  (`targets/minirag/`). Ambos têm modo mock determinista.
-- Adaptador HTTP para avaliar um serviço externo: `provider: http` com `params.url` e `field_map` (ver
-  `src/regressionguard/targets/http.py`).
-
-## Painel opcional
-
-```bash
-streamlit run src/regressionguard/dashboard/app.py
-```
-
-Lista as runs, compara quaisquer duas e mostra gates, segmentos e casos regredidos com as duas saídas.
-Só lê o DuckDB e não executa rollbacks.
-
-## Integrações opcionais
-
-Estão **apenas documentadas** (sem código de integração nesta change): promptfoo, Langfuse e Phoenix.
-O funcionamento base não depende delas. Ver `docs/integrations.md`.
-
-## CI
-
-`.github/workflows/eval.yml`:
-- **pull_request**: lint, testes e suite `smoke` em mock; compara com o artefacto `baseline` do `main`
-  e publica o resumo. PRs de forks não têm segredos e não usam nenhum.
-- **push para main**: recria o artefacto `baseline`.
-- **workflow_dispatch**: run live manual com `max_usd`.
-
-O workflow não foi executado no GitHub (sem acesso). Foi validado como YAML e os comandos foram simulados
-localmente em duas cópias do repositório (baseline "main" e candidato "PR").
-
-## Documentação
-
-- `docs/learn/` — material de estudo em português de Portugal, com saídas reais e perguntas de entrevista.
-- `docs/architecture.md`, `docs/decisions.md`, `docs/case-study.md`.
-- `openspec/changes/bootstrap-regression-guard/` — proposta, design, especificações e tarefas.
-
-## Desenvolvimento
+## Quality checks
 
 ```bash
 ruff check . && ruff format --check .
-pytest -q            # testes unitários e de integração (mock)
-pytest -m lab        # laboratório das 4 regressões
+pytest -q          # 134 tests
+pytest -m lab      # the four-regression lab
 ```
 
-Estado atual: ver `openspec/changes/bootstrap-regression-guard/tasks.md`. Os números de avaliação deste
-repositório são de **modo mock** e não medem um modelo real.
+CI ([`.github/workflows/eval.yml`](.github/workflows/eval.yml)) has three triggers:
+
+- **Pull requests:** lint, tests, and a smoke suite compared against the `main` baseline artefact.
+- **Push to `main`:** refreshes the baseline artefact.
+- **Manual dispatch:** a budget-capped live run.
+
+## Known limitations
+
+- **Mock only:** all results come from deterministic mock targets, with no variance or real latency.
+- **Single labeller:** the author wrote the golden labels, and no independent review has been done.
+- **Uncalibrated judge:** the LLM judge hasn't been calibrated against human labels
+  (`TODO: measure`).
+
+## Documentation
+
+- [`docs/architecture.md`](docs/architecture.md), [`docs/decisions.md`](docs/decisions.md),
+  [`docs/case-study.md`](docs/case-study.md)
+- [`docs/learn/`](docs/learn/) (Portuguese): why LLM evaluation is different, goldens, evaluators,
+  LLM-as-judge calibration, randomness, paired comparison, gates and CI, plus interview questions.
+- [`CONTRIBUTING-goldens.md`](CONTRIBUTING-goldens.md): rules for writing golden cases.
+- [`docs/integrations.md`](docs/integrations.md): promptfoo, Langfuse and Phoenix (documented only).
