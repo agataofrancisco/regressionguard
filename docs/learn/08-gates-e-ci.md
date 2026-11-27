@@ -83,7 +83,9 @@ Dois detalhes que o relatório mostra de propósito:
 
 ## O workflow
 
-`.github/workflows/eval.yml`:
+> Nota (2026-11-27): o ficheiro de workflow foi removido do repositório, porque o projecto não usa CI no GitHub. A descrição fica como referência de desenho; o ficheiro continua no histórico do Git. Os mesmos comandos correm localmente.
+
+`.github/workflows/eval.yml` (removido):
 
 - **`pull_request`**: lint (`ruff check`, `ruff format --check`), testes, suite `smoke` em mock, download do
   artefacto `baseline` do último run bem-sucedido em `main`, importação, `compare --html` e resumo no

@@ -64,7 +64,7 @@ flowchart LR
 ## Tech stack
 
 Python 3.12 · Pydantic v2 · Typer · DuckDB · numpy / scipy · Jinja2 · jsonschema · sqlglot · httpx ·
-optional Streamlit · pytest · Ruff · GitHub Actions
+optional Streamlit · pytest · Ruff
 
 ## Quickstart (mock mode: no network, no keys)
 
@@ -100,11 +100,8 @@ pytest -q          # 134 tests
 pytest -m lab      # the four-regression lab
 ```
 
-CI ([`.github/workflows/eval.yml`](.github/workflows/eval.yml)) has three triggers:
-
-- **Pull requests:** lint, tests, and a smoke suite compared against the `main` baseline artefact.
-- **Push to `main`:** refreshes the baseline artefact.
-- **Manual dispatch:** a budget-capped live run.
+To use it as a CI gate, run `ai-eval compare` against a stored baseline in any CI system: exit
+code 1 fails the build on a critical regression.
 
 ## Known limitations
 
