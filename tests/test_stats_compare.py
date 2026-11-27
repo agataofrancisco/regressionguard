@@ -15,9 +15,18 @@ from regressionguard.runner.records import (
     TargetRef,
     evaluator_rates,
 )
-from regressionguard.targets.base import TargetOutput
+from regressionguard.targets.base import ConfigError, TargetOutput
 
 NOW = datetime(2026, 11, 20, tzinfo=UTC).isoformat()
+
+
+@pytest.mark.parametrize("content", ["[]", "false", "0", "''"])
+def test_load_gates_rejects_falsy_non_mapping(tmp_path, content):
+    path = tmp_path / "gates.yaml"
+    path.write_text(content, encoding="utf-8")
+
+    with pytest.raises(ConfigError, match="gates.yaml"):
+        load_gates(path)
 
 
 # ---- estatistica -------------------------------------------------------
